@@ -73,17 +73,16 @@ class MotorState(TypedDict):
 
 
 class DamiaoMotorsBus(MotorsBusBase):
-    """
-    The Damiao implementation for a MotorsBus using CAN bus communication.
+    """通过 CAN 总线与达妙电机通信的驱动。
 
-    This class uses python-can for CAN bus communication with Damiao motors.
-    For more info, see:
-    - python-can documentation: https://python-can.readthedocs.io/en/stable/
-    - Seedstudio documentation: https://wiki.seeedstudio.com/damiao_series/
-    - DM_Control_Python repo: https://github.com/cmjang/DM_Control_Python
+    使用 python-can 收发 CAN 帧。
+    参考资料
+        python-can 文档 https://python-can.readthedocs.io/en/stable/
+        Seeed Studio 文档 https://wiki.seeedstudio.com/damiao_series/
+        DM_Control_Python 仓库 https://github.com/cmjang/DM_Control_Python
     """
 
-    # CAN-specific settings
+    # CAN 总线设置
     available_baudrates = deepcopy(AVAILABLE_BAUDRATES)
     default_baudrate = DEFAULT_BAUDRATE
     default_timeout = DEFAULT_TIMEOUT_MS
@@ -98,17 +97,16 @@ class DamiaoMotorsBus(MotorsBusBase):
         bitrate: int = 1000000,
         data_bitrate: int | None = 5000000,
     ):
-        """
-        Initialize the Damiao motors bus.
+        """初始化达妙电机总线。
 
-        Args:
-            port: CAN interface name (e.g., "can0" for Linux, "/dev/cu.usbmodem*" for macOS)
-            motors: Dictionary mapping motor names to Motor objects
-            calibration: Optional calibration data
-            can_interface: CAN interface type - "auto" (default), "socketcan" (Linux), or "slcan" (macOS/serial)
-            use_can_fd: Whether to use CAN FD mode (default: True for OpenArms)
-            bitrate: Nominal bitrate in bps (default: 1000000 = 1 Mbps)
-            data_bitrate: Data bitrate for CAN FD in bps (default: 5000000 = 5 Mbps), ignored if use_can_fd is False
+        参数
+            port：CAN 接口名称，例如 Linux 的 can0 或 macOS 的 /dev/cu.usbmodem*。
+            motors：电机名称到 Motor 对象的映射。
+            calibration：可选的标定数据。
+            can_interface：接口类型，可选 auto（默认）、socketcan（Linux）或 slcan（串口）。
+            use_can_fd：是否启用 CAN FD，默认值为 True，适用于 OpenArms。
+            bitrate：标称位速率，默认 1 Mbps。
+            data_bitrate：CAN FD 数据阶段位速率，默认 5 Mbps，仅在启用 CAN FD 时使用。
         """
         require_package("python-can", extra="damiao", import_name="can")
         super().__init__(port, motors, calibration)
@@ -120,7 +118,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         self.canbus: can.interface.Bus | None = None
         self._is_connected = False
 
-        # Map motor names to CAN IDs
+        # 将电机名称映射到 CAN ID
         self._motor_can_ids: dict[str, int] = {}
         self._recv_id_to_motor: dict[int, str] = {}
         self._motor_types: dict[str, MotorType] = {}
@@ -130,11 +128,11 @@ class DamiaoMotorsBus(MotorsBusBase):
                 raise ValueError(f"Motor '{name}' is missing required 'motor_type'")
             self._motor_types[name] = getattr(MotorType, motor.motor_type_str.upper().replace("-", "_"))
 
-            # Map recv_id to motor name for filtering responses
+            # 将接收 ID 映射到电机名称，用于筛选应答
             if motor.recv_id is not None:
                 self._recv_id_to_motor[motor.recv_id] = name
 
-        # State cache for handling packet drops safely
+        # 保存最近一次状态，供丢包时使用
         self._last_known_states: dict[str, MotorState] = {
             name: {
                 "position": 0.0,
@@ -146,26 +144,25 @@ class DamiaoMotorsBus(MotorsBusBase):
             for name in self.motors
         }
 
-        # Dynamic gains storage
-        # Defaults: Kp=10.0 (Stiffness), Kd=0.5 (Damping)
+        # 保存可动态调整的增益
+        # 默认值为 Kp=10.0（刚度）、Kd=0.5（阻尼）
         self._gains: dict[str, dict[str, float]] = {name: {"kp": 10.0, "kd": 0.5} for name in self.motors}
 
     @property
     def is_connected(self) -> bool:
-        """Check if the CAN bus is connected."""
+        """检查 CAN 总线是否已连接。"""
         return self._is_connected and self.canbus is not None
 
     @check_if_already_connected
     def connect(self, handshake: bool = True) -> None:
-        """
-        Open the CAN bus and initialize communication.
+        """打开 CAN 总线并初始化通信。
 
-        Args:
-            handshake: If True, ping all motors to verify they're present
+        参数
+            handshake：为 True 时发送使能指令并检查各电机的应答。
         """
 
         try:
-            # Auto-detect interface type based on port name
+            # 根据端口名称自动识别接口类型
             if self.can_interface == "auto":
                 if self.port.startswith("/dev/"):
                     self.can_interface = "slcan"
@@ -174,7 +171,7 @@ class DamiaoMotorsBus(MotorsBusBase):
                     self.can_interface = "socketcan"
                     logger.info(f"Auto-detected socketcan interface for port {self.port}")
 
-            # Connect to CAN bus
+            # 连接 CAN 总线
             kwargs = {
                 "channel": self.port,
                 "bitrate": self.bitrate,
@@ -201,13 +198,13 @@ class DamiaoMotorsBus(MotorsBusBase):
             raise ConnectionError(f"Failed to connect to CAN bus: {e}") from e
 
     def _handshake(self) -> None:
-        """
-        Verify all motors are present and populate initial state cache.
-        Raises ConnectionError if any motor fails to respond.
+        """检查各电机的应答，并填充初始状态缓存。
+
+        任一电机未应答时抛出 ConnectionError。
         """
         logger.info("Starting handshake with motors...")
 
-        # Drain any pending messages
+        # 清空待处理的消息
         if self.canbus is None:
             raise RuntimeError("CAN bus is not initialized.")
 
@@ -219,12 +216,12 @@ class DamiaoMotorsBus(MotorsBusBase):
             motor_id = self._get_motor_id(motor_name)
             recv_id = self._get_motor_recv_id(motor_name)
 
-            # Send enable command
+            # 发送使能指令
             data = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, CAN_CMD_ENABLE]
             msg = can.Message(arbitration_id=motor_id, data=data, is_extended_id=False, is_fd=self.use_can_fd)
             self.canbus.send(msg)
 
-            # Wait for response with longer timeout
+            # 使用较长的超时等待应答
             response = None
             start_time = time.time()
             while time.time() - start_time < 0.1:
@@ -248,11 +245,10 @@ class DamiaoMotorsBus(MotorsBusBase):
 
     @check_if_not_connected
     def disconnect(self, disable_torque: bool = True) -> None:
-        """
-        Close the CAN bus connection.
+        """关闭 CAN 总线连接。
 
-        Args:
-            disable_torque: If True, disable torque on all motors before disconnecting
+        参数
+            disable_torque：为 True 时在断开前尝试关闭所有电机的力矩。
         """
 
         if disable_torque:
@@ -268,15 +264,15 @@ class DamiaoMotorsBus(MotorsBusBase):
         logger.debug(f"{self.__class__.__name__} disconnected.")
 
     def configure_motors(self) -> None:
-        """Configure all motors with default settings."""
-        # Damiao motors don't require much configuration in MIT mode
-        # Just ensure they're enabled
+        """使用默认设置配置所有电机。"""
+        # 达妙电机在 MIT 模式下所需配置较少
+        # 发送使能指令
         for motor in self.motors:
             self._send_simple_command(motor, CAN_CMD_ENABLE)
             time.sleep(MEDIUM_TIMEOUT_SEC)
 
     def _send_simple_command(self, motor: NameOrID, command_byte: int) -> None:
-        """Helper to send simple 8-byte commands (Enable, Disable, Zero)."""
+        """发送使能、失能或设零等 8 字节指令。"""
         motor_id = self._get_motor_id(motor)
         motor_name = self._get_motor_name(motor)
         recv_id = self._get_motor_recv_id(motor)
@@ -293,7 +289,7 @@ class DamiaoMotorsBus(MotorsBusBase):
             logger.debug(f"No response from {motor_name} after command 0x{command_byte:02X}")
 
     def enable_torque(self, motors: str | list[str] | None = None, num_retry: int = 0) -> None:
-        """Enable torque on selected motors."""
+        """使能所选电机的力矩。"""
         target_motors = self._get_motors_list(motors)
         for motor in target_motors:
             for _ in range(num_retry + 1):
@@ -306,7 +302,7 @@ class DamiaoMotorsBus(MotorsBusBase):
                     time.sleep(MEDIUM_TIMEOUT_SEC)
 
     def disable_torque(self, motors: str | list[str] | None = None, num_retry: int = 0) -> None:
-        """Disable torque on selected motors."""
+        """关闭所选电机的力矩。"""
         target_motors = self._get_motors_list(motors)
         for motor in target_motors:
             for _ in range(num_retry + 1):
@@ -320,10 +316,9 @@ class DamiaoMotorsBus(MotorsBusBase):
 
     @contextmanager
     def torque_disabled(self, motors: str | list[str] | None = None):
-        """
-        Context manager that guarantees torque is re-enabled.
+        """临时关闭力矩，并在退出上下文时尝试重新使能。
 
-        This helper is useful to temporarily disable torque when configuring motors.
+        可用于在关闭力矩时配置电机。
         """
         self.disable_torque(motors)
         try:
@@ -332,14 +327,14 @@ class DamiaoMotorsBus(MotorsBusBase):
             self.enable_torque(motors)
 
     def set_zero_position(self, motors: str | list[str] | None = None) -> None:
-        """Set current position as zero for selected motors."""
+        """将所选电机的当前位置设为零点。"""
         target_motors = self._get_motors_list(motors)
         for motor in target_motors:
             self._send_simple_command(motor, CAN_CMD_SET_ZERO)
             time.sleep(MEDIUM_TIMEOUT_SEC)
 
     def _refresh_motor(self, motor: NameOrID) -> can.Message | None:
-        """Refresh motor status and return the response."""
+        """请求刷新电机状态并返回应答。"""
         motor_id = self._get_motor_id(motor)
         recv_id = self._get_motor_recv_id(motor)
         data = [motor_id & 0xFF, (motor_id >> 8) & 0xFF, CAN_CMD_REFRESH, 0, 0, 0, 0, 0]
@@ -354,14 +349,14 @@ class DamiaoMotorsBus(MotorsBusBase):
     def _recv_motor_response(
         self, expected_recv_id: int | None = None, timeout: float = 0.001
     ) -> can.Message | None:
-        """
-        Receive a response from a motor.
+        """接收单台电机的应答。
 
-        Args:
-            expected_recv_id: If provided, only return messages from this CAN ID
-            timeout: Timeout in seconds (default: 1ms for high-speed operation)
-        Returns:
-            CAN message if received, None otherwise
+        参数
+            expected_recv_id：指定后，仅返回该 CAN ID 对应的消息。
+            timeout：等待时间，单位为秒，默认 1 毫秒。
+
+        返回
+            收到的 CAN 消息，超时时返回 None。
         """
 
         if self.canbus is None:
@@ -394,16 +389,14 @@ class DamiaoMotorsBus(MotorsBusBase):
     def _recv_all_responses(
         self, expected_recv_ids: list[int], timeout: float = 0.002
     ) -> dict[int, can.Message]:
-        """
-        Efficiently receive responses from multiple motors at once.
-        Uses the OpenArms pattern: collect all available messages within timeout.
+        """按 OpenArms 的方式在超时前集中接收多台电机的应答。
 
-        Args:
-            expected_recv_ids: List of CAN IDs we expect responses from
-            timeout: Total timeout in seconds (default: 2ms)
+        参数
+            expected_recv_ids：预期的应答 CAN ID 列表。
+            timeout：总等待时间，单位为秒，默认 2 毫秒。
 
-        Returns:
-            Dictionary mapping recv_id to CAN message
+        返回
+            接收 ID 到 CAN 消息的映射。
         """
         responses: dict[int, can.Message] = {}
         expected_set = set(expected_recv_ids)
@@ -414,7 +407,7 @@ class DamiaoMotorsBus(MotorsBusBase):
 
         try:
             while len(responses) < len(expected_recv_ids) and (time.time() - start_time) < timeout:
-                # 100us poll timeout
+                # 轮询超时为 100 微秒
                 msg = self.canbus.recv(timeout=PRECISE_TIMEOUT_SEC)
                 if msg and msg.arbitration_id in expected_set:
                     responses[msg.arbitration_id] = msg
@@ -434,22 +427,22 @@ class DamiaoMotorsBus(MotorsBusBase):
         velocity_deg_per_sec: float,
         torque: float,
     ) -> list[int]:
-        """Helper to encode control parameters into 8 bytes for MIT mode."""
-        # Convert degrees to radians
+        """将控制参数编码成 MIT 模式的 8 字节载荷。"""
+        # 将角度制转换为弧度制
         position_rad = np.radians(position_degrees)
         velocity_rad_per_sec = np.radians(velocity_deg_per_sec)
 
-        # Get motor limits
+        # 读取电机量程
         pmax, vmax, tmax = MOTOR_LIMIT_PARAMS[motor_type]
 
-        # Encode parameters
+        # 量化控制参数
         kp_uint = self._float_to_uint(kp, *MIT_KP_RANGE, 12)
         kd_uint = self._float_to_uint(kd, *MIT_KD_RANGE, 12)
         q_uint = self._float_to_uint(position_rad, -pmax, pmax, 16)
         dq_uint = self._float_to_uint(velocity_rad_per_sec, -vmax, vmax, 12)
         tau_uint = self._float_to_uint(torque, -tmax, tmax, 12)
 
-        # Pack data
+        # 打包数据
         data = [0] * 8
         data[0] = (q_uint >> 8) & 0xFF
         data[1] = q_uint & 0xFF
@@ -470,7 +463,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         velocity_deg_per_sec: float,
         torque: float,
     ) -> None:
-        """Send MIT control command to a motor."""
+        """向单台电机发送 MIT 控制指令。"""
         motor_id = self._get_motor_id(motor)
         motor_name = self._get_motor_name(motor)
         motor_type = self._motor_types[motor_name]
@@ -492,13 +485,11 @@ class DamiaoMotorsBus(MotorsBusBase):
         self,
         commands: dict[NameOrID, tuple[float, float, float, float, float]],
     ) -> None:
-        """
-        Send MIT control commands to multiple motors in batch.
-        Sends all commands first, then collects responses.
+        """批量发送 MIT 指令，发送完毕后集中接收应答。
 
-        Args:
-            commands: Dict mapping motor name/ID to (kp, kd, position_deg, velocity_deg/s, torque)
-                     Example: {'joint_1': (10.0, 0.5, 45.0, 0.0, 0.0), ...}
+        参数
+            commands：电机名称或 ID 到 (kp, kd, 位置（度）, 角速度（度每秒）, 力矩) 的映射。
+                示例 {'joint_1': (10.0, 0.5, 45.0, 0.0, 0.0)}。
         """
         if not commands:
             return
@@ -508,7 +499,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         if self.canbus is None:
             raise RuntimeError("CAN bus is not initialized.")
 
-        # Step 1: Send all MIT control commands
+        # 先发送所有 MIT 控制指令
         for motor, (kp, kd, position_degrees, velocity_deg_per_sec, torque) in commands.items():
             motor_id = self._get_motor_id(motor)
             motor_name = self._get_motor_name(motor)
@@ -520,21 +511,21 @@ class DamiaoMotorsBus(MotorsBusBase):
 
             recv_id_to_motor[self._get_motor_recv_id(motor)] = motor_name
 
-        # Step 2: Collect responses and update state cache
+        # 再收集应答并更新状态缓存
         responses = self._recv_all_responses(list(recv_id_to_motor.keys()), timeout=SHORT_TIMEOUT_SEC)
         for recv_id, motor_name in recv_id_to_motor.items():
             if msg := responses.get(recv_id):
                 self._process_response(motor_name, msg)
 
     def _float_to_uint(self, x: float, x_min: float, x_max: float, bits: int) -> int:
-        """Convert float to unsigned integer for CAN transmission."""
-        x = max(x_min, min(x_max, x))  # Clamp to range
+        """将浮点数转换为 CAN 传输使用的无符号整数。"""
+        x = max(x_min, min(x_max, x))  # 将数值限制在量程内
         span = x_max - x_min
         data_norm = (x - x_min) / span
         return int(data_norm * ((1 << bits) - 1))
 
     def _uint_to_float(self, x: int, x_min: float, x_max: float, bits: int) -> float:
-        """Convert unsigned integer from CAN to float."""
+        """将 CAN 帧中的无符号整数转换为浮点数。"""
         span = x_max - x_min
         data_norm = float(x) / ((1 << bits) - 1)
         return data_norm * span + x_min
@@ -542,24 +533,24 @@ class DamiaoMotorsBus(MotorsBusBase):
     def _decode_motor_state(
         self, data: bytearray | bytes, motor_type: MotorType
     ) -> tuple[float, float, float, int, int]:
-        """
-        Decode motor state from CAN data.
-        Returns: (position_deg, velocity_deg_s, torque, temp_mos, temp_rotor)
+        """从 CAN 数据中解码电机状态。
+
+        返回位置（度）、角速度（度每秒）、力矩、MOS 温度和转子温度。
         """
         if len(data) < 8:
             raise ValueError("Invalid motor state data")
 
-        # Extract encoded values
+        # 提取编码字段
         q_uint = (data[1] << 8) | data[2]
         dq_uint = (data[3] << 4) | (data[4] >> 4)
         tau_uint = ((data[4] & 0x0F) << 8) | data[5]
         t_mos = data[6]
         t_rotor = data[7]
 
-        # Get motor limits
+        # 读取电机量程
         pmax, vmax, tmax = MOTOR_LIMIT_PARAMS[motor_type]
 
-        # Decode to physical values
+        # 解码为物理量
         position_rad = self._uint_to_float(q_uint, -pmax, pmax, 16)
         velocity_rad_per_sec = self._uint_to_float(dq_uint, -vmax, vmax, 12)
         torque = self._uint_to_float(tau_uint, -tmax, tmax, 12)
@@ -567,7 +558,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         return np.degrees(position_rad), np.degrees(velocity_rad_per_sec), torque, t_mos, t_rotor
 
     def _process_response(self, motor: str, msg: can.Message) -> None:
-        """Decode a message and update the motor state cache."""
+        """解码反馈并更新电机状态缓存。"""
         try:
             motor_type = self._motor_types[motor]
             pos, vel, torque, t_mos, t_rotor = self._decode_motor_state(msg.data, motor_type)
@@ -584,9 +575,9 @@ class DamiaoMotorsBus(MotorsBusBase):
 
     @check_if_not_connected
     def read(self, data_name: str, motor: str) -> Value:
-        """Read a value from a single motor. Positions are always in degrees."""
+        """读取单台电机的指定字段，位置单位为度。"""
 
-        # Refresh motor to get latest state
+        # 刷新电机状态
         msg = self._refresh_motor(motor)
         if msg is None:
             motor_id = self._get_motor_id(motor)
@@ -601,7 +592,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         return self._get_cached_value(motor, data_name)
 
     def _get_cached_value(self, motor: str, data_name: str) -> Value:
-        """Retrieve a specific value from the cache."""
+        """从缓存中读取指定字段。"""
         state = self._last_known_states[motor]
         mapping: dict[str, Any] = {
             "Present_Position": state["position"],
@@ -621,9 +612,9 @@ class DamiaoMotorsBus(MotorsBusBase):
         motor: str,
         value: Value,
     ) -> None:
-        """
-        Write a value to a single motor. Positions are always in degrees.
-        Can write 'Goal_Position', 'Kp', or 'Kd'.
+        """写入单台电机的指定字段，位置单位为度。
+
+        支持写入 Goal_Position、Kp 和 Kd。
         """
 
         if data_name in ("Kp", "Kd"):
@@ -640,9 +631,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         data_name: str,
         motors: str | list[str] | None = None,
     ) -> dict[str, Value]:
-        """
-        Read the same value from multiple motors simultaneously.
-        """
+        """批量读取多台电机的同一字段。"""
         target_motors = self._get_motors_list(motors)
         self._batch_refresh(target_motors)
 
@@ -657,12 +646,9 @@ class DamiaoMotorsBus(MotorsBusBase):
         *,
         num_retry: int = 0,
     ) -> dict[str, MotorState]:
-        """
-        Read ALL motor states (position, velocity, torque) from multiple motors in ONE refresh cycle.
+        """在一次刷新中读取多台电机的状态。
 
-        Returns:
-            Dictionary mapping motor names to state dicts with keys: 'position', 'velocity', 'torque'
-            Example: {'joint_1': {'position': 45.2, 'velocity': 1.3, 'torque': 0.5}, ...}
+        返回电机名称到状态字典的映射，状态字段包括 position、velocity 和 torque。
         """
         target_motors = self._get_motors_list(motors)
         self._batch_refresh(target_motors)
@@ -673,12 +659,12 @@ class DamiaoMotorsBus(MotorsBusBase):
         return result
 
     def _batch_refresh(self, motors: list[str]) -> None:
-        """Internal helper to refresh a list of motors and update cache."""
+        """刷新指定电机的状态并更新缓存。"""
 
         if self.canbus is None:
             raise RuntimeError("CAN bus is not initialized.")
 
-        # Send refresh commands
+        # 发送状态刷新指令
         for motor in motors:
             motor_id = self._get_motor_id(motor)
             data = [motor_id & 0xFF, (motor_id >> 8) & 0xFF, CAN_CMD_REFRESH, 0, 0, 0, 0, 0]
@@ -687,11 +673,11 @@ class DamiaoMotorsBus(MotorsBusBase):
             )
             self.canbus.send(msg)
 
-        # Collect responses
+        # 收集应答
         expected_recv_ids = [self._get_motor_recv_id(m) for m in motors]
         responses = self._recv_all_responses(expected_recv_ids, timeout=MEDIUM_TIMEOUT_SEC)
 
-        # Update cache
+        # 更新缓存
         for motor in motors:
             recv_id = self._get_motor_recv_id(motor)
             msg = responses.get(recv_id)
@@ -702,9 +688,7 @@ class DamiaoMotorsBus(MotorsBusBase):
 
     @check_if_not_connected
     def sync_write(self, data_name: str, values: dict[str, Value]) -> None:
-        """
-        Write values to multiple motors simultaneously. Positions are always in degrees.
-        """
+        """批量写入多台电机的指定字段，位置单位为度。"""
 
         if data_name in ("Kp", "Kd"):
             key = data_name.lower()
@@ -712,7 +696,7 @@ class DamiaoMotorsBus(MotorsBusBase):
                 self._gains[motor][key] = float(val)
 
         elif data_name == "Goal_Position":
-            # Step 1: Send all MIT control commands
+            # 先发送所有 MIT 控制指令
             recv_id_to_motor: dict[int, str] = {}
             if self.canbus is None:
                 raise RuntimeError("CAN bus is not initialized.")
@@ -733,26 +717,26 @@ class DamiaoMotorsBus(MotorsBusBase):
 
                 recv_id_to_motor[self._get_motor_recv_id(motor)] = motor_name
 
-            # Step 2: Collect responses and update state cache
+            # 再收集应答并更新状态缓存
             responses = self._recv_all_responses(list(recv_id_to_motor.keys()), timeout=MEDIUM_TIMEOUT_SEC)
             for recv_id, motor_name in recv_id_to_motor.items():
                 if msg := responses.get(recv_id):
                     self._process_response(motor_name, msg)
         else:
-            # Fall back to individual writes
+            # 其他字段逐台写入
             for motor, value in values.items():
                 self.write(data_name, motor, value)
 
     def read_calibration(self) -> dict[str, MotorCalibration]:
-        """Read calibration data from motors."""
-        # Damiao motors don't store calibration internally
-        # Return existing calibration or empty dict
+        """读取主机保存的标定数据。"""
+        # 本驱动在主机端管理标定数据
+        # 返回已有标定数据或空字典
         return self.calibration if self.calibration else {}
 
     def write_calibration(self, calibration_dict: dict[str, MotorCalibration], cache: bool = True) -> None:
-        """Write calibration data to motors."""
-        # Damiao motors don't store calibration internally
-        # Just cache it in memory
+        """保存标定数据。"""
+        # 本驱动在主机端管理标定数据
+        # 将标定数据保存在内存中
         if cache:
             self.calibration = calibration_dict
 
@@ -761,11 +745,9 @@ class DamiaoMotorsBus(MotorsBusBase):
         motors: str | list[str] | None = None,
         display_values: bool = True,
     ) -> tuple[dict[str, Value], dict[str, Value]]:
-        """
-        Interactively record the min/max values of each motor in degrees.
+        """交互式记录每台电机的最小和最大位置，单位为度。
 
-        Move the joints by hand (with torque disabled) while the method streams live positions.
-        Press Enter to finish.
+        关闭力矩后手动移动关节，程序会实时显示位置。按 Enter 结束。
         """
         target_motors = self._get_motors_list(motors)
 
@@ -814,7 +796,7 @@ class DamiaoMotorsBus(MotorsBusBase):
         return mins, maxes
 
     def _get_motors_list(self, motors: str | list[str] | None) -> list[str]:
-        """Convert motor specification to list of motor names."""
+        """将电机参数转换为电机名称列表。"""
         if motors is None:
             return list(self.motors.keys())
         elif isinstance(motors, str):
@@ -825,7 +807,7 @@ class DamiaoMotorsBus(MotorsBusBase):
             raise TypeError(f"Invalid motors type: {type(motors)}")
 
     def _get_motor_id(self, motor: NameOrID) -> int:
-        """Get CAN ID for a motor."""
+        """获取电机的 CAN ID。"""
         if isinstance(motor, str):
             if motor in self.motors:
                 return self.motors[motor].id
@@ -835,7 +817,7 @@ class DamiaoMotorsBus(MotorsBusBase):
             return motor
 
     def _get_motor_name(self, motor: NameOrID) -> str:
-        """Get motor name from name or ID."""
+        """根据名称或 ID 获取电机名称。"""
         if isinstance(motor, str):
             return motor
         else:
@@ -845,7 +827,7 @@ class DamiaoMotorsBus(MotorsBusBase):
             raise ValueError(f"Unknown motor ID: {motor}")
 
     def _get_motor_recv_id(self, motor: NameOrID) -> int:
-        """Get motor recv_id from name or ID."""
+        """根据名称或 ID 获取电机的接收 ID。"""
         motor_name = self._get_motor_name(motor)
         motor_obj = self.motors.get(motor_name)
         if motor_obj and motor_obj.recv_id is not None:
@@ -855,5 +837,5 @@ class DamiaoMotorsBus(MotorsBusBase):
 
     @property
     def is_calibrated(self) -> bool:
-        """Check if motors are calibrated."""
+        """检查电机是否已标定。"""
         return bool(self.calibration)

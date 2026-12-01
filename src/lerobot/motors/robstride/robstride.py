@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# TODO(Virgile) : Robustify mode control , only the MIT protocole is implemented for now
+# 保留 Virgile 的待办事项：完善模式控制，目前仅实现了 MIT 协议
 
 import logging
 import time
@@ -44,6 +44,7 @@ from .tables import (
     DEFAULT_BAUDRATE,
     DEFAULT_TIMEOUT_MS,
     HANDSHAKE_TIMEOUT_S,
+    MIT_GAIN_MAX_BY_MODEL,
     MODEL_RESOLUTION,
     MOTOR_LIMIT_PARAMS,
     NORMALIZED_DATA,
@@ -66,22 +67,20 @@ class MotorState(TypedDict):
 
 
 class RobstrideMotorsBus(MotorsBusBase):
-    """
-    The Robstride implementation for a MotorsBus using CAN bus communication.
+    """通过 CAN 总线与 RobStride 电机通信的驱动。
 
-    This class uses python-can for CAN bus communication with Robstride motors.
-    The motors need to be switched to MIT control mode to be compatible with this implementation.
-    More details on the protocol can be found in the documentation links below:
-    - python-can documentation: https://python-can.readthedocs.io/en/stable/
-    - Robstride CAN protocol: https://github.com/RobStride/MotorStudio
+    使用 python-can 收发 CAN 帧。使用本驱动前，请将电机切换到 MIT 协议。
+    参考资料
+        python-can 文档 https://python-can.readthedocs.io/en/stable/
+        RobStride CAN 协议 https://github.com/RobStride/MotorStudio
     """
 
-    # CAN-specific settings
+    # CAN 总线设置
     available_baudrates = deepcopy(AVAILABLE_BAUDRATES)
     default_baudrate = DEFAULT_BAUDRATE
     default_timeout = DEFAULT_TIMEOUT_MS
 
-    # Motor configuration
+    # 电机配置
     model_resolution_table = deepcopy(MODEL_RESOLUTION)
     normalized_data = deepcopy(NORMALIZED_DATA)
 
@@ -95,17 +94,16 @@ class RobstrideMotorsBus(MotorsBusBase):
         bitrate: int = 1000000,
         data_bitrate: int | None = 5000000,
     ):
-        """
-        Initialize the Robstride motors bus.
+        """初始化 RobStride 电机总线。
 
-        Args:
-            port: CAN interface name (e.g., "can0" for Linux, "/dev/cu.usbmodem*" for macOS)
-            motors: Dictionary mapping motor names to Motor objects
-            calibration: Optional calibration data
-            can_interface: CAN interface type - "auto" (default), "socketcan" (Linux), or "slcan" (macOS/serial)
-            use_can_fd: Whether to use CAN FD mode (default: True for OpenArms)
-            bitrate: Nominal bitrate in bps (default: 1000000 = 1 Mbps)
-            data_bitrate: Data bitrate for CAN FD in bps (default: 5000000 = 5 Mbps), ignored if use_can_fd is False
+        参数
+            port：CAN 接口名称，例如 Linux 的 can0 或 macOS 的 /dev/cu.usbmodem*。
+            motors：电机名称到 Motor 对象的映射。
+            calibration：可选的标定数据。
+            can_interface：接口类型，可选 auto（默认）、socketcan（Linux）或 slcan（串口）。
+            use_can_fd：是否启用 CAN FD，默认值为 True，适用于 OpenArms。
+            bitrate：标称位速率，默认 1 Mbps。
+            data_bitrate：CAN FD 数据阶段位速率，默认 5 Mbps，仅在启用 CAN FD 时使用。
         """
         require_package("python-can", extra="robstride", import_name="can")
         super().__init__(port, motors, calibration)
@@ -117,28 +115,28 @@ class RobstrideMotorsBus(MotorsBusBase):
         self.canbus: can.BusABC | None = None
         self._is_connected = False
 
-        # Map motor names to CAN IDs
+        # 将电机名称映射到 CAN ID
         self._motor_can_ids: dict[str, int] = {}
         self._recv_id_to_motor: dict[int, str] = {}
 
-        # Store motor types and recv IDs
+        # 保存电机型号与接收 ID
         self._motor_types: dict[str, MotorType] = {}
-        # Dynamic gains storage (Damiao-style update path via write/sync_write)
+        # 保存动态增益，通过 write 和 sync_write 更新
         self._gains: dict[str, dict[str, float]] = {}
         for name, motor in self.motors.items():
             if motor.motor_type_str is not None:
                 self._motor_types[name] = getattr(MotorType, motor.motor_type_str.upper())
             else:
-                # Default to O0if not specified
+                # 未指定型号时使用 O0
                 self._motor_types[name] = MotorType.O0
 
-            # Damiao-style defaults: fixed gains at startup for every motor.
+            # 采用达妙风格的默认值，为每台电机设置固定的初始增益
             self._gains[name] = {"kp": 10.0, "kd": 0.5}
 
-            # Map recv_id to motor name for filtering responses
+            # 将接收 ID 映射到电机名称，用于筛选应答
             if motor.recv_id is not None:
                 self._recv_id_to_motor[motor.recv_id] = name
-        # Motor Mode
+        # 电机运行模式
         self.enabled: dict[str, bool] = {}
         self.operation_mode: dict[str, ControlMode] = {}
         self._last_known_states: dict[str, MotorState] = {
@@ -155,7 +153,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         self._id_to_name: dict[int, str] = {}
         for name in self.motors:
             self.enabled[name] = False
-            self.operation_mode[name] = ControlMode.MIT  # default mode
+            self.operation_mode[name] = ControlMode.MIT  # 默认模式
             self.last_feedback_time[name] = None
 
         for name, motor in self.motors.items():
@@ -164,7 +162,7 @@ class RobstrideMotorsBus(MotorsBusBase):
 
     @property
     def is_connected(self) -> bool:
-        """Check if the CAN bus is connected."""
+        """检查 CAN 总线是否已连接。"""
         return self._is_connected and self.canbus is not None
 
     def _bus(self) -> can.BusABC:
@@ -174,14 +172,13 @@ class RobstrideMotorsBus(MotorsBusBase):
 
     @check_if_already_connected
     def connect(self, handshake: bool = True) -> None:
-        """
-        Open the CAN bus and initialize communication.
+        """打开 CAN 总线并初始化通信。
 
-        Args:
-            handshake: If True, ping all motors to verify they're present
+        参数
+            handshake：为 True 时逐个检查电机是否应答。
         """
         try:
-            # Auto-detect interface type based on port name
+            # 根据端口名称自动识别接口类型
             if self.can_interface == "auto":
                 if self.port.startswith("/dev/"):
                     self.can_interface = "slcan"
@@ -230,16 +227,13 @@ class RobstrideMotorsBus(MotorsBusBase):
     def _recv_status_via_clear_fault(
         self, expected_recv_id: int | None = None, timeout: float = RUNNING_TIMEOUT
     ) -> tuple[bool, can.Message | None]:
-        """
-        Poll the bus for a response to a fault-clear request.
+        """轮询总线，等待清故障请求的应答。
 
-        Args:
-            expected_recv_id: Only accept frames from this CAN ID when provided.
-            timeout: Maximum time spent polling the bus in seconds.
-
-        Returns:
-            Tuple where the first element is True if a fault frame was received,
-            and the second element is the CAN message (or None on timeout).
+        参数
+            expected_recv_id：指定后，仅接收该 ID 对应的帧。
+            timeout：最大轮询时间，单位为秒。
+        返回
+            二元组。第一项表示是否收到故障帧，第二项为 CAN 消息，超时时为 None。
         """
         start_time = time.time()
 
@@ -251,7 +245,7 @@ class RobstrideMotorsBus(MotorsBusBase):
             if expected_recv_id is not None and msg.data[0] != expected_recv_id:
                 continue
 
-            # Fault-status frame heuristic (doc-based)
+            # 根据协议文档中的帧格式推断是否为故障状态帧
             fault_bits = int.from_bytes(msg.data[1:5], "little")
             if fault_bits != 0 and msg.data[5] == msg.data[6] == msg.data[7] == 0:
                 logger.error(
@@ -260,7 +254,7 @@ class RobstrideMotorsBus(MotorsBusBase):
                 )
                 return True, msg
 
-            # Otherwise: valid normal response
+            # 其余帧视为正常应答
             return False, msg
 
         return False, None
@@ -274,7 +268,7 @@ class RobstrideMotorsBus(MotorsBusBase):
             logger.error(f"Fault reported by motor '{motor}' during state update. msg={msg.data.hex()}")
             raise RuntimeError(f"Fault reported by motor '{motor}' during state update.")
 
-        self._decode_motor_state(msg.data)  # updates cache
+        self._decode_motor_state(msg.data)  # 更新缓存
         return True
 
     def _handshake(self) -> None:
@@ -289,8 +283,8 @@ class RobstrideMotorsBus(MotorsBusBase):
             elif has_fault:
                 faulted_motors.append(motor_name)
             else:
-                # CLEAR_FAULT responses are not guaranteed to always match the MIT feedback layout
-                # on all firmware versions. Handshake should not fail just because cache warm-up fails.
+                # 部分固件版本的清故障应答与 MIT 反馈帧的布局可能不同
+                # 缓存初始化失败时仍可继续握手
                 try:
                     self._decode_motor_state(msg.data)
                 except Exception as e:
@@ -312,7 +306,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         logger.info("Handshake successful. All motors ready.")
 
     def _switch_operation_mode(self, motor: NameOrID, mode: ControlMode) -> None:
-        """Switch the operation mode of a motor."""
+        """切换单台电机的运行模式。"""
         motor_name = self._get_motor_name(motor)
         motor_id = self._get_motor_id(motor_name)
         recv_id = self._get_motor_recv_id(motor_name)
@@ -327,11 +321,10 @@ class RobstrideMotorsBus(MotorsBusBase):
 
     @check_if_not_connected
     def disconnect(self, disable_torque: bool = True) -> None:
-        """
-        Close the CAN bus connection.
+        """关闭 CAN 总线连接。
 
-        Args:
-            disable_torque: If True, disable torque on all motors before disconnecting
+        参数
+            disable_torque：为 True 时在断开前关闭所有电机的力矩。
         """
         if disable_torque:
             try:
@@ -346,22 +339,22 @@ class RobstrideMotorsBus(MotorsBusBase):
         logger.debug(f"{self.__class__.__name__} disconnected.")
 
     def configure_motors(self) -> None:
-        """Configure all motors with default settings."""
-        # Robstride motors don't require much configuration in MIT mode
-        # Just ensure they're enabled
+        """使用默认设置配置所有电机。"""
+        # RobStride 电机在 MIT 模式下所需配置较少
+        # 确认电机已使能
         for motor in self.motors:
             self._enable_motor(self._get_motor_name(motor))
             self._switch_operation_mode(motor, ControlMode.MIT)
             time.sleep(0.01)
 
     def switch_to_mode(self, mode: ControlMode) -> None:
-        """Switch operation mode on selected motors."""
+        """切换电机的运行模式。"""
         for motor in self.motors:
             self._switch_operation_mode(motor, mode)
             time.sleep(0.01)
 
     def _enable_motor(self, motor: NameOrID) -> None:
-        """Enable a single motor."""
+        """使能单台电机。"""
         motor_id = self._get_motor_id(motor)
         recv_id = self._get_motor_recv_id(motor)
         data = [0xFF] * 7 + [CAN_CMD_ENABLE]
@@ -370,7 +363,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         self._recv_motor_response(expected_recv_id=recv_id, timeout=PARAM_TIMEOUT)
 
     def _disable_motor(self, motor: NameOrID) -> None:
-        """Disable a single motor."""
+        """失能单台电机。"""
         motor_id = self._get_motor_id(motor)
         recv_id = self._get_motor_recv_id(motor)
         data = [0xFF] * 7 + [CAN_CMD_DISABLE]
@@ -379,7 +372,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         self._recv_motor_response(expected_recv_id=recv_id)
 
     def enable_torque(self, motors: str | list[str] | None = None, num_retry: int = 0) -> None:
-        """Enable torque on selected motors."""
+        """使能所选电机的力矩。"""
         motors = self._get_motors_list(motors)
         for motor in motors:
             for _ in range(num_retry + 1):
@@ -393,7 +386,7 @@ class RobstrideMotorsBus(MotorsBusBase):
                     time.sleep(0.01)
 
     def disable_torque(self, motors: str | list[str] | None = None, num_retry: int = 0) -> None:
-        """Disable torque on selected motors."""
+        """关闭所选电机的力矩。"""
         motors = self._get_motors_list(motors)
         for motor in motors:
             for _ in range(num_retry + 1):
@@ -407,14 +400,12 @@ class RobstrideMotorsBus(MotorsBusBase):
 
     @contextmanager
     def torque_disabled(self, motors: str | list[str] | None = None):
-        """
-        Context manager that guarantees torque is re-enabled.
+        """临时关闭力矩，并在退出上下文时尝试重新使能。
 
-        This helper is useful to temporarily disable torque when configuring motors.
-
-        Examples:
+        可用于在关闭力矩的状态下配置电机。
+        示例
             >>> with bus.torque_disabled():
-            ...     # Safe operations here with torque disabled
+            ...     # 在关闭力矩的状态下执行操作
             ...     pass
         """
         self.disable_torque(motors)
@@ -424,7 +415,7 @@ class RobstrideMotorsBus(MotorsBusBase):
             self.enable_torque(motors)
 
     def set_zero_position(self, motors: str | list[str] | None = None) -> None:
-        """Set current position as zero for selected motors."""
+        """将所选电机的当前位置设为零点。"""
         motors = self._get_motors_list(motors)
         for motor in motors:
             motor_id = self._get_motor_id(motor)
@@ -438,27 +429,25 @@ class RobstrideMotorsBus(MotorsBusBase):
     def _recv_motor_response(
         self, expected_recv_id: int | None = None, timeout: float = 0.001
     ) -> can.Message | None:
-        """
-        Receive a response from a motor.
+        """接收单台电机的应答。
 
-        Args:
-            expected_recv_id: If provided, only return messages from this CAN ID
-            timeout: Timeout in seconds (default: 1ms for high-speed operation)
-
-        Returns:
-            CAN message if received, None otherwise
+        参数
+            expected_recv_id：指定后，仅返回该 ID 对应的消息。
+            timeout：等待时间，单位为秒，默认 1 毫秒。
+        返回
+            收到的 CAN 消息，超时时返回 None。
         """
         try:
             start_time = time.time()
             messages_seen = []
             while time.time() - start_time < timeout:
-                msg = self._bus().recv(timeout=RUNNING_TIMEOUT / 10)  # 100us timeout for fast polling
+                msg = self._bus().recv(timeout=RUNNING_TIMEOUT / 10)  # 使用 300 微秒超时进行快速轮询
                 if msg:
                     messages_seen.append(f"0x{msg.arbitration_id:02X}")
-                    # If no filter specified, return any message
+                    # 未指定筛选条件时返回任意消息
                     if expected_recv_id is None:
                         return msg
-                    # Otherwise, only return if it matches the expected recv_id
+                    # 指定筛选条件时只返回接收 ID 匹配的消息
                     if msg.data[0] == expected_recv_id:
                         return msg
                     else:
@@ -466,7 +455,7 @@ class RobstrideMotorsBus(MotorsBusBase):
                             f"Ignoring message from CAN ID 0x{msg.arbitration_id:02X}, expected 0x{expected_recv_id:02X}"
                         )
 
-            # Only log warnings if we're in debug mode to reduce overhead
+            # 仅在调试模式下记录消息，以降低开销
             if logger.isEnabledFor(logging.DEBUG):
                 if messages_seen:
                     logger.debug(
@@ -481,16 +470,13 @@ class RobstrideMotorsBus(MotorsBusBase):
     def _recv_all_responses(
         self, expected_recv_ids: list[int], timeout: float = 0.002
     ) -> dict[int, can.Message]:
-        """
-        Efficiently receive responses from multiple motors at once.
-        Uses the OpenArms pattern: collect all available messages within timeout.
+        """在超时时间内收集多台电机的应答。
 
-        Args:
-            expected_recv_ids: List of CAN IDs we expect responses from
-            timeout: Total timeout in seconds (default: 2ms)
-
-        Returns:
-            Dictionary mapping recv_id to CAN message
+        参数
+            expected_recv_ids：预期收到的 CAN ID 列表。
+            timeout：总等待时间，单位为秒，默认 2 毫秒。
+        返回
+            接收 ID 到 CAN 消息的映射。
         """
         responses: dict[int, can.Message] = {}
         expected_set = set(expected_recv_ids)
@@ -498,11 +484,11 @@ class RobstrideMotorsBus(MotorsBusBase):
 
         try:
             while len(responses) < len(expected_recv_ids) and (time.time() - start_time) < timeout:
-                msg = self._bus().recv(timeout=RUNNING_TIMEOUT / 10)  # 100us poll timeout
+                msg = self._bus().recv(timeout=RUNNING_TIMEOUT / 10)  # 轮询超时为 300 微秒
                 if msg and msg.data[0] in expected_set:
                     responses[msg.data[0]] = msg
                     if len(responses) == len(expected_recv_ids):
-                        break  # Got all responses, exit early
+                        break  # 已收到全部应答，提前退出
         except Exception as e:
             logger.debug(f"Error receiving responses: {e}")
 
@@ -514,13 +500,11 @@ class RobstrideMotorsBus(MotorsBusBase):
         timeout: float = RUNNING_TIMEOUT,
         max_messages: int = 4096,
     ) -> list[can.Message]:
-        """
-        Receive frames until the bus goes quiet.
+        """持续接收 CAN 帧，直到总线出现空闲间隔。
 
-        Args:
-            timeout: Poll timeout used for each recv() call. Collection stops
-                when one recv() times out (quiet gap).
-            max_messages: Safety cap to prevent unbounded loops.
+        参数
+            timeout：每次 recv() 的等待时间，单次超时即停止收集。
+            max_messages：最多收集的帧数，用于限制循环次数。
         """
         out: list[can.Message] = []
         max_messages = max(1, max_messages)
@@ -538,11 +522,10 @@ class RobstrideMotorsBus(MotorsBusBase):
         return out
 
     def _process_feedback_messages(self, messages: list[can.Message]) -> set[int]:
-        """
-        Decode all received feedback frames and update cached motor states.
+        """解码收到的反馈帧并更新电机状态缓存。
 
-        Returns:
-            Set of payload recv_ids that were successfully mapped to motors.
+        返回
+            已匹配到电机的反馈载荷接收 ID 集合。
         """
         processed_recv_ids: set[int] = set()
         for msg in messages:
@@ -568,13 +551,9 @@ class RobstrideMotorsBus(MotorsBusBase):
         return processed_recv_ids
 
     def flush_rx_queue(self, poll_timeout_s: float = 0.0005, max_messages: int = 4096) -> int:
-        """
-        Drain pending RX frames from the CAN interface.
+        """清空 CAN 接口中待处理的接收帧。
 
-        This is used by higher-level controllers to drop stale feedback before issuing
-        a fresh read cycle, so subsequent state reads are based on most recent replies.
-        It should also be called once when a controller instance is created/connected,
-        to clear residual frames left on the interface from previous sessions.
+        上层控制器可在发起新一轮读取前丢弃旧反馈，也可在初始化或连接后清除上次会话残留的帧。
         """
         drained = 0
         poll_timeout_s = max(0.0, poll_timeout_s)
@@ -595,36 +574,35 @@ class RobstrideMotorsBus(MotorsBusBase):
         velocity_deg_per_sec: float,
         current_limit_a: float,
     ) -> None:
-        """
-        Send a Velocity Mode Control Command (Command 11) to a single motor.
+        """向单台电机发送速度模式控制指令（指令 11）。
 
-        Args:
-            motor: Motor name or CAN ID.
-            velocity_rad_per_sec: Target speed in rad/s (32-bit float).
-            current_limit_a: Current limit in A (32-bit float).
+        参数
+            motor：电机名称或 CAN ID。
+            velocity_deg_per_sec：目标角速度，单位为度每秒，发送前转为 rad/s。
+            current_limit_a：电流限制，单位为安培，按 32 位浮点数编码。
         """
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
         motor_id = self._get_motor_id(motor)
         motor_name = self._get_motor_name(motor)
-        # Optional: ensure the motor is in velocity control mode
+        # 确认电机处于速度控制模式
 
         if self.operation_mode[motor_name] != ControlMode.VEL:
             raise RuntimeError(f"Motor '{motor_name}' is not in velocity control mode.")
-        # Convert to rad/s to match protocol specification
+        # 转换为 rad/s，符合协议单位
 
         velocity_rad_per_sec = np.radians(velocity_deg_per_sec)
 
-        # Encode float32 little-endian without struct (byte list)
+        # 将 float32 编码为小端字节列表
         def _float32_to_le_bytes(x: float) -> list[int]:
-            b = np.float32(x).tobytes()  # 4 bytes, little-endian
+            b = np.float32(x).tobytes()  # 4 字节，小端序
             return [b[0], b[1], b[2], b[3]]
 
         speed_bytes = _float32_to_le_bytes(velocity_rad_per_sec)
         limit_bytes = _float32_to_le_bytes(current_limit_a)
 
-        data = speed_bytes + limit_bytes  # 8 octets : [0–3]=speed, [4–7]=current limit
+        data = speed_bytes + limit_bytes  # 共 8 字节，字节 0–3 为速度，字节 4–7 为电流限制
 
         msg = can.Message(
             arbitration_id=motor_id,
@@ -633,7 +611,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         )
         self._bus().send(msg)
 
-        # Si le proto renvoie une réponse type état, on peut la décoder comme pour MIT
+        # 收到状态反馈时按 MIT 格式解码
         recv_id = self._get_motor_recv_id(motor)
         if recv_id is not None:
             resp = self._recv_motor_response(expected_recv_id=recv_id)
@@ -651,16 +629,15 @@ class RobstrideMotorsBus(MotorsBusBase):
         *,
         wait_for_response: bool = True,
     ) -> None:
-        """
-        Send MIT control command to a motor.
+        """向电机发送 MIT 控制指令。
 
-        Args:
-            motor: Motor name or ID
-            kp: Position gain
-            kd: Velocity gain
-            position_degrees: Target position (degrees)
-            velocity_deg_per_sec: Target velocity (degrees/s)
-            torque: Target torque (N·m)
+        参数
+            motor：电机名称或 ID。
+            kp：位置增益。
+            kd：速度增益。
+            position_degrees：目标位置，单位为度。
+            velocity_deg_per_sec：目标角速度，单位为度每秒。
+            torque：目标力矩，单位为 N·m。
         """
         motor_name = self._get_motor_name(motor)
         motor_type = self._motor_types[motor_name]
@@ -686,13 +663,14 @@ class RobstrideMotorsBus(MotorsBusBase):
         velocity_deg_per_sec: float,
         torque: float,
     ) -> list[int]:
-        """Encode an MIT control command payload from physical units."""
+        """将物理量编码为 MIT 控制指令的载荷。"""
         position_rad = np.radians(position_degrees)
         velocity_rad_per_sec = np.radians(velocity_deg_per_sec)
         pmax, vmax, tmax = MOTOR_LIMIT_PARAMS[motor_type]
 
-        kp_uint = self._float_to_uint(kp, 0, 500, 12)
-        kd_uint = self._float_to_uint(kd, 0, 5, 12)
+        kp_max, kd_max = MIT_GAIN_MAX_BY_MODEL[motor_type]
+        kp_uint = self._float_to_uint(kp, 0.0, kp_max, 12)
+        kd_uint = self._float_to_uint(kd, 0.0, kd_max, 12)
         q_uint = self._float_to_uint(position_rad, -pmax, pmax, 16)
         dq_uint = self._float_to_uint(velocity_rad_per_sec, -vmax, vmax, 12)
         tau_uint = self._float_to_uint(torque, -tmax, tmax, 12)
@@ -712,7 +690,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         self,
         commands: dict[NameOrID, tuple[float, float, float, float, float]],
     ) -> None:
-        """Send MIT commands in batch and update cache from collected responses."""
+        """批量发送 MIT 指令，并用收到的反馈更新缓存。"""
         if not commands:
             return
 
@@ -728,8 +706,8 @@ class RobstrideMotorsBus(MotorsBusBase):
             msg = can.Message(arbitration_id=motor_id, data=data, is_extended_id=False)
             self._bus().send(msg)
             recv_id_to_motor[self._get_motor_recv_id(motor)] = motor_name
-        # Read every feedback frame until RX goes quiet, then decode all of them.
-        # This avoids dropping useful frames when responses from different motors interleave.
+        # 持续接收反馈，直到总线出现空闲间隔，再逐帧解码
+        # 这样可保留不同电机交错返回的反馈
         messages = self._recv_all_messages_until_quiet()
         processed_recv_ids = self._process_feedback_messages(messages)
 
@@ -738,29 +716,28 @@ class RobstrideMotorsBus(MotorsBusBase):
                 logger.warning(f"Packet drop: {motor_name} (ID: 0x{recv_id:02X}). Using last known state.")
 
     def _float_to_uint(self, x: float, x_min: float, x_max: float, bits: int) -> int:
-        """Convert float to unsigned integer for CAN transmission."""
-        x = max(x_min, min(x_max, x))  # Clamp to range
+        """将浮点数转换为 CAN 传输使用的无符号整数。"""
+        x = max(x_min, min(x_max, x))  # 将数值限制在量程内
         span = x_max - x_min
         data_norm = (x - x_min) / span
         return int(data_norm * ((1 << bits) - 1))
 
     def _uint_to_float(self, x: int, x_min: float, x_max: float, bits: int) -> float:
-        """Convert unsigned integer from CAN to float."""
+        """将 CAN 帧中的无符号整数转换为浮点数。"""
         span = x_max - x_min
         data_norm = float(x) / ((1 << bits) - 1)
         return data_norm * span + x_min
 
     def _decode_motor_state(self, data: bytearray | bytes) -> tuple[float, float, float, float]:
-        """
-        Decode motor state from CAN data.
+        """从 CAN 数据中解码电机状态。
 
-        Returns:
-            Tuple of (position_degrees, velocity_deg_per_sec, torque, temp_mos)
+        返回
+            包含位置（度）、角速度（度每秒）、力矩和 temp_mos 温度字段的元组。
         """
         if len(data) < 8:
             raise ValueError("Invalid motor state data")
 
-        # Extract encoded values
+        # 提取编码字段
         motor_id = data[0]
         motor_name = self._id_to_name[motor_id]
         q_uint = (data[1] << 8) | data[2]
@@ -769,32 +746,32 @@ class RobstrideMotorsBus(MotorsBusBase):
         t_mos = (data[6] << 8) | data[7]
 
         motor_type = self._motor_types[motor_name]
-        # Get motor limits
+        # 读取电机量程
         pmax, vmax, tmax = MOTOR_LIMIT_PARAMS[motor_type]
 
-        # Decode to physical values (radians)
+        # 解码为物理量，位置和角速度使用弧度制
         position_rad = self._uint_to_float(q_uint, -pmax, pmax, 16)
         velocity_rad_per_sec = self._uint_to_float(dq_uint, -vmax, vmax, 12)
         torque = self._uint_to_float(tau_uint, -tmax, tmax, 12)
 
-        # Convert to degrees
+        # 将位置和角速度转换为角度制
         position_degrees = np.degrees(position_rad)
         velocity_deg_per_sec = np.degrees(velocity_rad_per_sec)
 
-        # Update cached state
+        # 更新状态缓存
         self.last_feedback_time[motor_name] = time.time()
         self._last_known_states[motor_name] = {
             "position": position_degrees,
             "velocity": velocity_deg_per_sec,
             "torque": torque,
             "temp_mos": t_mos / 10,
-            # Not available in Robstride MIT feedback.
+            # RobStride MIT 反馈未提供转子温度
             "temp_rotor": 0.0,
         }
         return position_degrees, velocity_deg_per_sec, torque, t_mos / 10
 
     def _process_response(self, motor: str, msg: can.Message) -> None:
-        """Decode a feedback frame and update the cache for one motor."""
+        """解码一帧反馈并更新单台电机的缓存。"""
         try:
             self._decode_motor_state(msg.data)
         except Exception as e:
@@ -804,7 +781,7 @@ class RobstrideMotorsBus(MotorsBusBase):
             )
 
     def _get_cached_value(self, motor: str, data_name: str) -> Value:
-        """Retrieve a specific value from the state cache."""
+        """从状态缓存中读取指定字段。"""
         state = self._last_known_states[motor]
         mapping: dict[str, Any] = {
             "Present_Position": state["position"],
@@ -824,9 +801,9 @@ class RobstrideMotorsBus(MotorsBusBase):
         data_name: str,
         motor: str,
     ) -> Value:
-        """Read a value from a single motor. Positions are always in degrees."""
+        """读取单台电机的指定字段，位置单位为度。"""
 
-        # Refresh motor to get latest state
+        # 刷新电机状态
         t_init = time.time()
         if (
             self.last_feedback_time[motor] is None
@@ -843,21 +820,21 @@ class RobstrideMotorsBus(MotorsBusBase):
         motor: str,
         value: Value,
     ) -> None:
-        """Write a value to a single motor. Positions are always in degrees."""
+        """写入单台电机的指定字段，位置单位为度。"""
         motor_name = self._get_motor_name(motor)
 
         if data_name in ("Kp", "Kd"):
             self._gains[motor_name][data_name.lower()] = float(value)
         elif data_name == "Goal_Position":
-            # Use MIT control with position in degrees
+            # 使用 MIT 位置控制，位置单位为度
             kp = self._gains[motor_name]["kp"]
             kd = self._gains[motor_name]["kd"]
             self._mit_control(motor, kp, kd, value, 0, 0)
         elif data_name == "Goal_Velocity":
-            # Use Velocity control mode
+            # 使用速度控制模式
             if self.operation_mode[motor_name] != ControlMode.VEL:
                 raise RuntimeError(f"Motor '{motor_name}' is not in velocity control mode.")
-            current_limit_a = 5.0  # Example current limit / not specified in doc. This mode is rarely used and primarily intended for diagnostics
+            current_limit_a = 5.0  # 诊断用电流限制示例，协议文档未给出该值
             self._speed_control(motor, value, current_limit_a)
         else:
             raise ValueError(f"Writing {data_name} not supported in MIT mode")
@@ -867,10 +844,9 @@ class RobstrideMotorsBus(MotorsBusBase):
         data_name: str,
         motors: str | list[str] | None = None,
     ) -> dict[str, Value]:
-        """
-        Read the same value from multiple motors simultaneously.
-        Uses batched operations: sends all refresh commands, then collects all responses.
-        This is MUCH faster than sequential reads (OpenArms pattern).
+        """批量读取多台电机的同一字段。
+
+        先发送所有状态刷新指令，再集中接收应答。
         """
         target_motors = self._get_motors_list(motors)
         self._batch_refresh(target_motors)
@@ -882,9 +858,9 @@ class RobstrideMotorsBus(MotorsBusBase):
         data_name: str,
         values: dict[str, Value],
     ) -> None:
-        """
-        Write different values to multiple motors simultaneously. Positions are always in degrees.
-        Uses batched operations: sends all commands first, then collects responses when MIT mode is used, otherwise send cmd and wait for response for each motor).
+        """将不同的值写入多台电机，位置单位为度。
+
+        MIT 位置指令批量发送后统一接收应答，其他控制指令逐台发送并等待应答。
         """
         if data_name in ("Kp", "Kd"):
             key = data_name.lower()
@@ -904,7 +880,7 @@ class RobstrideMotorsBus(MotorsBusBase):
                 )
             self._mit_control_batch(commands)
         else:
-            # Fall back to individual writes for other data types
+            # 其他数据项逐个写入
             for motor, value in values.items():
                 self.write(data_name, motor, value)
 
@@ -914,15 +890,13 @@ class RobstrideMotorsBus(MotorsBusBase):
         *,
         num_retry: int = 0,
     ) -> dict[str, MotorState]:
-        """
-        Read ALL motor states (position, velocity, torque) with Robstride TTL refresh policy.
-        """
+        """按缓存有效期刷新并读取电机的位置、速度、力矩和温度。"""
         target_motors = self._get_motors_list(motors)
         self._batch_refresh(target_motors)
         return {motor: self._last_known_states[motor].copy() for motor in target_motors}
 
     def _batch_refresh(self, motors: list[str]) -> None:
-        """Refresh a set of motors and update the feedback cache."""
+        """刷新指定电机的反馈缓存。"""
         init_time = time.time()
         updated_motors: list[str] = []
 
@@ -947,34 +921,32 @@ class RobstrideMotorsBus(MotorsBusBase):
                 logger.warning(f"Packet drop: {motor} (ID: 0x{recv_id:02X}). Using last known state.")
 
     def read_calibration(self) -> dict[str, MotorCalibration]:
-        """Read calibration data from motors."""
-        # Robstride motors don't store calibration internally
-        # Return existing calibration or empty dict
+        """读取主机保存的标定数据。"""
+        # RobStride 电机的标定数据由主机管理
+        # 返回已有标定数据或空字典
         return self.calibration if self.calibration else {}
 
     def write_calibration(self, calibration_dict: dict[str, MotorCalibration], cache: bool = True) -> None:
-        """Write calibration data to motors."""
-        # Robstride motors don't store calibration internally
-        # Just cache it in memory
+        """保存标定数据。"""
+        # RobStride 电机的标定数据由主机管理
+        # 将标定数据保存在内存缓存中
         if cache:
             self.calibration = calibration_dict
 
     def record_ranges_of_motion(
         self, motors: str | list[str] | None = None, display_values: bool = True
     ) -> tuple[dict[str, Value], dict[str, Value]]:
-        """
-        Interactively record the min/max values of each motor in degrees.
+        """交互式记录每台电机的最小和最大位置，单位为度。
 
-        Move the joints by hand (with torque disabled) while the method streams live positions.
-        Press Enter to finish.
+        在关闭力矩后手动移动关节，程序会实时显示当前位置。按 Enter 结束记录。
         """
         target_motors = self._get_motors_list(motors)
 
-        # Disable torque for manual movement
+        # 关闭力矩以便手动移动关节
         self.disable_torque(target_motors)
         time.sleep(0.1)
 
-        # Get initial positions (already in degrees)
+        # 读取初始位置，单位为度
         start_positions = self.sync_read("Present_Position", target_motors)
         mins = start_positions.copy()
         maxes = start_positions.copy()
@@ -1014,15 +986,15 @@ class RobstrideMotorsBus(MotorsBusBase):
                 user_pressed_enter = True
 
             if display_values and not user_pressed_enter:
-                # Move cursor up to overwrite the previous output
+                # 上移光标以覆盖上一轮输出
                 move_cursor_up(len(target_motors) + 4)
 
             time.sleep(0.05)
 
-        # Re-enable torque
+        # 重新使能力矩
         self.enable_torque(target_motors)
 
-        # Validate ranges
+        # 检查运动范围
         for motor in target_motors:
             if (motor in mins) and (motor in maxes) and (abs(maxes[motor] - mins[motor]) < 5.0):
                 raise ValueError(f"Motor {motor} has insufficient range of motion (< 5 degrees)")
@@ -1030,7 +1002,7 @@ class RobstrideMotorsBus(MotorsBusBase):
         return mins, maxes
 
     def _get_motors_list(self, motors: str | list[str] | None) -> list[str]:
-        """Convert motor specification to list of motor names."""
+        """将电机参数转换为电机名称列表。"""
         if motors is None:
             return list(self.motors.keys())
         elif isinstance(motors, str):
@@ -1041,7 +1013,7 @@ class RobstrideMotorsBus(MotorsBusBase):
             raise TypeError(f"Invalid motors type: {type(motors)}")
 
     def _get_motor_id(self, motor: NameOrID) -> int:
-        """Get CAN ID for a motor."""
+        """获取电机的 CAN ID。"""
         if isinstance(motor, str):
             if motor in self.motors:
                 return self.motors[motor].id
@@ -1051,7 +1023,7 @@ class RobstrideMotorsBus(MotorsBusBase):
             return motor
 
     def _get_motor_name(self, motor: NameOrID) -> str:
-        """Get motor name from name or ID."""
+        """根据名称或 ID 获取电机名称。"""
         if isinstance(motor, str):
             return motor
         else:
@@ -1061,10 +1033,9 @@ class RobstrideMotorsBus(MotorsBusBase):
             raise ValueError(f"Unknown motor ID: {motor}")
 
     def _get_motor_recv_id(self, motor: NameOrID) -> int:
-        """Return the expected ID found in feedback payload byte0 for this motor.
+        """获取反馈载荷第 0 字节中预期出现的电机 ID。
 
-        Robstride MIT feedback frames encode an ID in data[0]. Some setups expose it as
-        `motor.recv_id`; otherwise we fall back to the configured `motor.id`.
+        RobStride MIT 反馈在 data[0] 中携带该 ID。配置了 motor.recv_id 时使用该值，否则使用 motor.id。
         """
         motor_name = self._get_motor_name(motor)
         motor_obj = self.motors[motor_name]
@@ -1082,5 +1053,5 @@ class RobstrideMotorsBus(MotorsBusBase):
 
     @cached_property
     def is_calibrated(self) -> bool:
-        """Check if motors are calibrated."""
+        """检查电机是否已标定。"""
         return bool(self.calibration)
