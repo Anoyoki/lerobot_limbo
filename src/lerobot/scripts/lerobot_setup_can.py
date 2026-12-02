@@ -47,6 +47,9 @@ import draccus
 
 from lerobot.utils.import_utils import _can_available
 
+# Default probe IDs: transmit 0x01–0x08 and expect replies on 0x11–0x18.
+DEFAULT_RECV_IDS = {motor_id: motor_id + 0x10 for motor_id in range(0x01, 0x09)}
+
 MOTOR_NAMES = {
     0x01: "joint_1",
     0x02: "joint_2",
@@ -67,8 +70,15 @@ class CANSetupConfig:
     data_bitrate: int = 5000000
     use_fd: bool = True
     motor_ids: list[int] = field(default_factory=lambda: list(range(0x01, 0x09)))
+    recv_ids: dict[int, int] = field(default_factory=dict)
+    robstride_host_id: int | None = None
     timeout: float = 1.0
     speed_iterations: int = 100
+
+    def get_recv_id(self, motor_id: int) -> int:
+        if self.robstride_host_id is not None:
+            return self.robstride_host_id
+        return self.recv_ids.get(motor_id, DEFAULT_RECV_IDS.get(motor_id, motor_id))
 
     def get_interfaces(self) -> list[str]:
         return [i.strip() for i in self.interfaces.split(",") if i.strip()]
@@ -120,7 +130,24 @@ def setup_interface(interface: str, bitrate: int, data_bitrate: int, use_fd: boo
         return False
 
 
-def test_motor(bus, motor_id: int, timeout: float, use_fd: bool):
+def recv_motor_response(bus, cfg: CANSetupConfig, motor_id: int, timeout: float):
+    expected_recv_id = cfg.get_recv_id(motor_id)
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        msg = bus.recv(timeout=remaining)
+        if msg is None:
+            break
+        if msg.arbitration_id != expected_recv_id or msg.is_extended_id:
+            continue
+        if msg.is_error_frame or msg.is_remote_frame or not msg.data:
+            continue
+        if cfg.robstride_host_id is not None and msg.data[0] != motor_id:
+            continue
+        return msg
+    return None
+
+
+def test_motor(bus, cfg: CANSetupConfig, motor_id: int, timeout: float):
     """Test a single motor and return responses."""
     import can
 
@@ -128,7 +155,7 @@ def test_motor(bus, motor_id: int, timeout: float, use_fd: bool):
         arbitration_id=motor_id,
         data=[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC],
         is_extended_id=False,
-        is_fd=use_fd,
+        is_fd=cfg.use_fd,
     )
 
     try:
@@ -137,26 +164,30 @@ def test_motor(bus, motor_id: int, timeout: float, use_fd: bool):
         return None, f"Send error: {e}"
 
     responses = []
-    start_time = time.time()
+    try:
+        msg = recv_motor_response(bus, cfg, motor_id, timeout)
+        if msg is not None:
+            responses.append((msg.arbitration_id, msg.data.hex(), msg.is_fd))
+    finally:
+        disable_motor(bus, cfg, motor_id)
 
-    while time.time() - start_time < timeout:
-        msg = bus.recv(timeout=0.1)
-        if msg:
-            responses.append((msg.arbitration_id, msg.data.hex(), getattr(msg, "is_fd", False)))
+    return responses, None
+
+
+def disable_motor(bus, cfg: CANSetupConfig, motor_id: int) -> None:
+    import can
 
     disable_msg = can.Message(
         arbitration_id=motor_id,
         data=[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD],
         is_extended_id=False,
-        is_fd=use_fd,
+        is_fd=cfg.use_fd,
     )
     try:
         bus.send(disable_msg)
-        bus.recv(timeout=0.1)  # Clear any pending responses
+        recv_motor_response(bus, cfg, motor_id, timeout=0.1)
     except Exception:
         print(f"Error sending message to motor 0x{motor_id:02X}")
-
-    return responses, None
 
 
 def test_interface(cfg: CANSetupConfig, interface: str):
@@ -186,7 +217,7 @@ def test_interface(cfg: CANSetupConfig, interface: str):
 
         for motor_id in cfg.motor_ids:
             motor_name = MOTOR_NAMES.get(motor_id, f"motor_0x{motor_id:02X}")
-            responses, error = test_motor(bus, motor_id, cfg.timeout, cfg.use_fd)
+            responses, error = test_motor(bus, cfg, motor_id, cfg.timeout)
 
             if error:
                 print(f"  Motor 0x{motor_id:02X} ({motor_name}): ✗ {error}")
@@ -231,34 +262,37 @@ def speed_test(cfg: CANSetupConfig, interface: str):
         return
 
     responding_motor = None
-    for motor_id in cfg.motor_ids:
-        responses, _ = test_motor(bus, motor_id, 0.5, cfg.use_fd)
-        if responses:
-            responding_motor = motor_id
-            break
+    try:
+        for motor_id in cfg.motor_ids:
+            responses, _ = test_motor(bus, cfg, motor_id, 0.5)
+            if responses:
+                responding_motor = motor_id
+                break
 
-    if not responding_motor:
-        print("  ✗ No responding motors found")
+        if responding_motor is None:
+            print("  ✗ No responding motors found")
+            return
+
+        print(f"  Testing with motor 0x{responding_motor:02X}...")
+        latencies = []
+
+        for _ in range(cfg.speed_iterations):
+            start = time.perf_counter()
+            msg = can.Message(
+                arbitration_id=responding_motor,
+                data=[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC],
+                is_extended_id=False,
+                is_fd=cfg.use_fd,
+            )
+            bus.send(msg)
+            resp = recv_motor_response(bus, cfg, responding_motor, timeout=0.1)
+            if resp:
+                latencies.append((time.perf_counter() - start) * 1000)
+
+    finally:
+        if responding_motor is not None:
+            disable_motor(bus, cfg, responding_motor)
         bus.shutdown()
-        return
-
-    print(f"  Testing with motor 0x{responding_motor:02X}...")
-    latencies = []
-
-    for _ in range(cfg.speed_iterations):
-        start = time.perf_counter()
-        msg = can.Message(
-            arbitration_id=responding_motor,
-            data=[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC],
-            is_extended_id=False,
-            is_fd=cfg.use_fd,
-        )
-        bus.send(msg)
-        resp = bus.recv(timeout=0.1)
-        if resp:
-            latencies.append((time.perf_counter() - start) * 1000)
-
-    bus.shutdown()
 
     if latencies:
         avg_latency = sum(latencies) / len(latencies)
