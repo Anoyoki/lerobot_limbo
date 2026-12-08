@@ -95,6 +95,14 @@ def make_teleoperator_from_config(config: TeleoperatorConfig) -> "Teleoperator":
         from .bi_openarm_leader import BiOpenArmLeader
 
         return BiOpenArmLeader(config)
+    elif config.type == "hyopenarm_leader":
+        from .hyopenarm_leader import HyOpenArmLeader
+
+        return HyOpenArmLeader(config)
+    elif config.type == "bi_hyopenarm_leader":
+        from .bi_hyopenarm_leader import BiHyOpenArmLeader
+
+        return BiHyOpenArmLeader(config)
     elif config.type == "openarm_mini":
         from .openarm_mini import OpenArmMini
 

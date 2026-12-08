@@ -203,11 +203,13 @@ from lerobot.rollout import (
 from lerobot.teleoperators import (  # noqa: F401
     Teleoperator,
     TeleoperatorConfig,
+    bi_hyopenarm_leader,
     bi_openarm_leader,
     bi_openarm_mini,
     bi_rebot_102_leader,
     bi_so_leader,
     homunculus,
+    hyopenarm_leader,
     koch_leader,
     omx_leader,
     openarm_leader,
