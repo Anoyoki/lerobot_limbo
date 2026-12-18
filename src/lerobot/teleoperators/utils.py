@@ -95,6 +95,10 @@ def make_teleoperator_from_config(config: TeleoperatorConfig) -> "Teleoperator":
         from .bi_openarm_leader import BiOpenArmLeader
 
         return BiOpenArmLeader(config)
+    elif config.type == "robstride_test":
+        from .robstride_test import RobstrideTest, RobstrideTestConfig
+
+        return RobstrideTest(cast(RobstrideTestConfig, config))
     elif config.type == "hyopenarm_leader":
         from .hyopenarm_leader import HyOpenArmLeader
 

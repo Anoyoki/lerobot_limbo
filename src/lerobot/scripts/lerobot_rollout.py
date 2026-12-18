@@ -216,6 +216,7 @@ from lerobot.teleoperators import (  # noqa: F401
     openarm_mini,
     reachy2_teleoperator,
     rebot_102_leader,
+    robstride_test,
     so_leader,
     unitree_g1,
 )

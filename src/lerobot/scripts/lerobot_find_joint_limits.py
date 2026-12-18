@@ -69,6 +69,7 @@ from lerobot.teleoperators import (  # noqa: F401
     openarm_leader,
     openarm_mini,
     rebot_102_leader,
+    robstride_test,
     so_leader,
 )
 from lerobot.utils.robot_utils import precise_sleep
