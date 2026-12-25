@@ -71,6 +71,7 @@ lerobot-teleoperate \
 
 import logging
 import time
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pprint import pformat
 
@@ -280,10 +281,9 @@ def teleoperate(cfg: TeleoperateConfig):
     check_control_rate(robot, cfg.fps, "--fps")
     teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
 
-    teleop.connect()
-    robot.connect()
-
     try:
+        teleop.connect()
+        robot.connect()
         teleop_loop(
             teleop=teleop,
             robot=robot,
@@ -299,10 +299,13 @@ def teleoperate(cfg: TeleoperateConfig):
     except KeyboardInterrupt:
         pass
     finally:
-        if cfg.display_data:
-            shutdown_visualization(cfg.display_mode)
-        teleop.disconnect()
-        robot.disconnect()
+        with ExitStack() as cleanup:
+            if cfg.display_data:
+                cleanup.callback(shutdown_visualization, cfg.display_mode)
+            if teleop.is_connected:
+                cleanup.callback(teleop.disconnect)
+            if robot.is_connected:
+                cleanup.callback(robot.disconnect)
 
 
 def main():

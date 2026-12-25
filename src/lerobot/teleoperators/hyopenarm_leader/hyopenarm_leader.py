@@ -16,6 +16,7 @@
 
 import logging
 import time
+from contextlib import ExitStack
 
 from lerobot.lerobot_types import RobotAction
 from lerobot.motors import Motor, MotorCalibration, MotorNormMode
@@ -119,19 +120,23 @@ class HyOpenArmLeader(Teleoperator):
     @check_if_already_connected
     def connect(self, calibrate: bool = True) -> None:
         """连接两个驱动，按需执行标定，再按操作模式配置电机。"""
-        logger.info(f"Connecting Robstride arm bus on {self.config.port}...")
-        self.robstride_bus.connect()
+        with ExitStack() as cleanup:
+            logger.info(f"Connecting Robstride arm bus on {self.config.port}...")
+            self.robstride_bus.connect()
+            cleanup.callback(self.robstride_bus.disconnect)
 
-        logger.info(f"Connecting Damiao arm bus on {self.config.port}...")
-        self.damiao_bus.connect()
+            logger.info(f"Connecting Damiao arm bus on {self.config.port}...")
+            self.damiao_bus.connect()
+            cleanup.callback(self.damiao_bus.disconnect)
 
-        if not self.is_calibrated and calibrate:
-            logger.info(
-                "Mismatch between calibration values in the motor and the calibration file or no calibration file found"
-            )
-            self.calibrate()
+            if not self.is_calibrated and calibrate:
+                logger.info(
+                    "Mismatch between calibration values in the motor and the calibration file or no calibration file found"
+                )
+                self.calibrate()
 
-        self.configure()
+            self.configure()
+            cleanup.pop_all()
         logger.info(f"{self} connected.")
 
     def calibrate(self) -> None:

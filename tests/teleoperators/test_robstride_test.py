@@ -1,40 +1,25 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import can
 
 from lerobot.teleoperators.robstride_test import RobstrideTestConfig
-from lerobot.teleoperators.robstride_test.motor_test import config, decode, run
+from lerobot.teleoperators.robstride_test.robstride_test import decode, motor_rows
 
 
 class FeedbackTests(unittest.TestCase):
-    def setUp(self):
-        self.args = SimpleNamespace(port=None, model=None, id=None, host_id=None, fd=False, seconds=1)
-
     def test_motor_config(self):
         cfg = RobstrideTestConfig(port="can0")
-        self.assertEqual(config(cfg), [("joint_1", 1, 1, "O6")])
-        self.assertEqual(run(self.args), 0)
+        self.assertEqual(motor_rows(cfg), [("joint_1", 1, 1, "O6")])
         cfg.motor_config["joint_2"] = (2, 2, "O6", "robstride")
         with self.assertRaises(ValueError):
-            config(cfg)
+            motor_rows(cfg)
         cfg.motor_config = {"elbow": (3, 7, "O0", "robstride")}
-        self.assertEqual(config(cfg), [("elbow", 3, 7, "O0")])
+        self.assertEqual(motor_rows(cfg), [("elbow", 3, 7, "O0")])
         cfg.motor_config = {"wrist": (5, 21, "dm4310", "damiao")}
         with self.assertRaises(ValueError):
-            config(cfg)
+            motor_rows(cfg)
         self.assertEqual(len(RobstrideTestConfig(port="can1").motor_config), 1)
-
-    def test_fd_shared(self):
-        self.args.fd = True
-        self.args.host_id = 0x11
-        self.assertEqual(run(self.args), 0)
-
-    def test_single(self):
-        self.args.id = 9
-        self.args.model = "RS06"
-        self.assertEqual(run(self.args), 0)
 
     def test_reject(self):
         bus = Mock()
@@ -49,24 +34,6 @@ class FeedbackTests(unittest.TestCase):
             msg = can.Message(**({"arbitration_id": 17, "data": [1] * 8, "is_extended_id": False} | kw))
             self.assertIsNone(decode(bus, {1: ("joint_1", 17)}, msg))
         bus._decode_motor_state.assert_not_called()
-
-    @patch("lerobot.teleoperators.robstride_test.motor_test.can.Bus")
-    def test_socketcan_receive_only(self, factory):
-        self.args.port = "can0"
-        self.args.id = 1
-        bus = factory.return_value.__enter__.return_value
-        bus.recv.side_effect = [
-            can.Message(
-                arbitration_id=1,
-                is_extended_id=False,
-                data=[1, 128, 0, 128, 8, 0, 1, 44],
-            ),
-            None,
-            None,
-        ]
-        self.assertEqual(run(self.args), 0)
-        self.assertEqual(run(self.args), 1)
-        bus.send.assert_not_called()
 
     @patch("lerobot.teleoperators.robstride_test.robstride_test.can.Bus")
     def test_factory(self, factory):

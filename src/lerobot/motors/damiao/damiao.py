@@ -193,8 +193,11 @@ class DamiaoMotorsBus(MotorsBusBase):
                 self._handshake()
 
             logger.debug(f"{self.__class__.__name__} connected via {self.can_interface}.")
-        except Exception as e:
-            self._is_connected = False
+        except BaseException as e:
+            if self.is_connected:
+                self.disconnect(disable_torque=True)
+            if not isinstance(e, Exception):
+                raise
             raise ConnectionError(f"Failed to connect to CAN bus: {e}") from e
 
     def _handshake(self) -> None:
@@ -557,7 +560,7 @@ class DamiaoMotorsBus(MotorsBusBase):
 
         return np.degrees(position_rad), np.degrees(velocity_rad_per_sec), torque, t_mos, t_rotor
 
-    def _process_response(self, motor: str, msg: can.Message) -> None:
+    def _process_response(self, motor: str, msg: can.Message) -> bool:
         """解码反馈并更新电机状态缓存。"""
         try:
             motor_type = self._motor_types[motor]
@@ -570,8 +573,10 @@ class DamiaoMotorsBus(MotorsBusBase):
                 "temp_mos": float(t_mos),
                 "temp_rotor": float(t_rotor),
             }
+            return True
         except Exception as e:
             logger.warning(f"Failed to decode response from {motor}: {e}")
+            return False
 
     @check_if_not_connected
     def read(self, data_name: str, motor: str) -> Value:
@@ -588,7 +593,8 @@ class DamiaoMotorsBus(MotorsBusBase):
                 f"3) Motor IDs are configured correctly using Damiao Debugging Tools"
             )
 
-        self._process_response(motor, msg)
+        if not self._process_response(motor, msg):
+            raise ConnectionError(f"Invalid response from {motor}")
         return self._get_cached_value(motor, data_name)
 
     def _get_cached_value(self, motor: str, data_name: str) -> Value:

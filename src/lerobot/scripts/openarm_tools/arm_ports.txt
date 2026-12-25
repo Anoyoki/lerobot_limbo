@@ -1,0 +1,10 @@
+OpenArm 双从臂 CAN 端口对应表
+
+OpenArm 左从臂（L）连接到 SocketCAN 接口：can0
+OpenArm 右从臂（R）连接到 SocketCAN 接口：can1
+
+现场确认：在 can0 上向 J1（电机 ID 0x01）发送使能指令后，操作者将该接口标记为左从臂。另一侧接口按双臂接线推定。
+两路总线各自使用电机 ID 1–8。更换接线或接口编号后，请重新确认。
+
+L=can0
+R=can1

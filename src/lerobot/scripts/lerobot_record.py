@@ -91,6 +91,7 @@ lerobot-record \\
 
 import logging
 import time
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pprint import pformat
 
@@ -195,6 +196,8 @@ class RecordConfig:
     play_sounds: bool = True
     # Resume recording on an existing dataset.
     resume: bool = False
+    # Use the targets returned by position-controlled followers after clipping.
+    record_sent_action: bool = False
 
     def __post_init__(self):
         if self.teleop is None:
@@ -253,6 +256,7 @@ def record_loop(
     display_mode: str = "rerun",
     display_compressed_images: bool = False,
     timer: CycleTimer | None = None,
+    record_sent_action: bool = False,
 ) -> None:
     """Drive the robot from the teleoperator at *fps*, optionally recording each frame.
 
@@ -362,11 +366,11 @@ def record_loop(
             continue
 
         with timer.section("send"):
-            # Send action to robot
-            # Action can eventually be clipped using `max_relative_target`,
-            # so action actually sent is saved in the dataset. action = postprocessor.process(action)
-            # TODO(steven, pepijn, adil): we should use a pipeline step to clip the action, so the sent action is the action that we input to the robot.
-            _sent_action = robot.send_action(robot_action_to_send)
+            sent_action = robot.send_action(robot_action_to_send)
+            if record_sent_action:
+                if sent_action.keys() != action_values.keys():
+                    raise ValueError("Sent targets and teleoperator actions have different features")
+                action_values = sent_action
 
         # Write to dataset
         if dataset is not None:
@@ -523,6 +527,7 @@ def record(
                     robot_observation_processor=robot_observation_processor,
                     teleop=teleop,
                     dataset=dataset,
+                    record_sent_action=cfg.record_sent_action,
                     control_time_s=cfg.dataset.episode_time_s,
                     single_task=cfg.dataset.single_task,
                     display_data=cfg.display_data,
@@ -576,21 +581,18 @@ def record(
         # is most useful before the video encoding and the hub upload scroll it away.
         timer.log_run_summary()
 
+        with ExitStack() as cleanup:
+            if cfg.display_data:
+                cleanup.callback(shutdown_visualization, cfg.display_mode)
+            if listener is not None:
+                cleanup.callback(listener.stop)
+            if dataset is not None:
+                cleanup.callback(dataset.finalize)
+            if teleop and teleop.is_connected:
+                cleanup.callback(teleop.disconnect)
+            if robot.is_connected:
+                cleanup.callback(robot.disconnect)
         log_say("Stop recording", cfg.play_sounds, blocking=True)
-
-        if dataset:
-            dataset.finalize()
-
-        if robot.is_connected:
-            robot.disconnect()
-        if teleop and teleop.is_connected:
-            teleop.disconnect()
-
-        if listener is not None:
-            listener.stop()
-
-        if cfg.display_data:
-            shutdown_visualization(cfg.display_mode)
 
         if cfg.dataset.push_to_hub:
             if dataset and dataset.num_episodes > 0:

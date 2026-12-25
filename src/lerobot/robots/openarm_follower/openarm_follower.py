@@ -16,6 +16,7 @@
 
 import logging
 import time
+from contextlib import ExitStack
 from functools import cached_property
 from typing import Any
 
@@ -136,22 +137,26 @@ class OpenArmFollower(Robot):
         and torque can be safely disabled to run calibration if needed.
         """
 
-        # Connect to CAN bus
-        logger.info(f"Connecting arm on {self.config.port}...")
-        self.bus.connect()
+        with ExitStack() as cleanup:
+            # Connect to CAN bus
+            logger.info(f"Connecting arm on {self.config.port}...")
+            self.bus.connect()
+            cleanup.callback(self.bus.disconnect)
 
-        # Run calibration if needed
-        if not self.is_calibrated and calibrate:
-            logger.info(f"No calibration file found for {self.id}, running calibration")
-            self.calibrate()
+            # Run calibration if needed
+            if not self.is_calibrated and calibrate:
+                logger.info(f"No calibration file found for {self.id}, running calibration")
+                self.calibrate()
 
-        for cam in self.cameras.values():
-            cam.connect()
+            for cam in self.cameras.values():
+                cam.connect()
+                cleanup.callback(cam.disconnect)
 
-        self.configure()
+            self.configure()
 
-        self.bus.enable_torque()
+            self.bus.enable_torque()
 
+            cleanup.pop_all()
         logger.info(f"{self} connected.")
 
     @property

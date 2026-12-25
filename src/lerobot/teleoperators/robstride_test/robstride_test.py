@@ -2,14 +2,52 @@ import math
 import time
 from typing import TYPE_CHECKING, Any
 
+from lerobot.motors import Motor, MotorNormMode
+from lerobot.motors.robstride.robstride import RobstrideMotorsBus
+from lerobot.motors.robstride.tables import MotorType
 from lerobot.utils.import_utils import _can_available, require_package
 
 from ..teleoperator import Teleoperator
 from .config_robstride_test import RobstrideTestConfig
-from .motor_test import build_decoder, config as motor_rows, decode
 
 if TYPE_CHECKING or _can_available:
     import can
+
+
+def motor_rows(cfg: RobstrideTestConfig) -> list[tuple[str, int, int, str]]:
+    if len(cfg.motor_config) != 1:
+        raise ValueError("robstride_test 仅支持配置一台电机")
+    name, (tx, rx, model, kind) = next(iter(cfg.motor_config.items()))
+    if not name or kind != "robstride":
+        raise ValueError("请提供关节名称并使用 robstride 总线")
+    model = model.upper().replace("RS0", "O")
+    if model not in MotorType.__members__:
+        raise ValueError(f"未知型号 {model}，支持 {list(MotorType.__members__)}")
+    if not (1 <= tx <= 255 and 1 <= rx <= 255):
+        raise ValueError("MIT 电机 ID 请使用 1 至 255")
+    if cfg.host_id is not None and not 0 <= cfg.host_id <= 0x7FF:
+        raise ValueError("主机 ID 应为 11 位标准帧 ID")
+    return [(name, tx, rx, model)]
+
+
+def decode(bus, lookup, msg):
+    if msg.is_extended_id or msg.is_error_frame or msg.is_remote_frame or len(msg.data) != 8 or msg.dlc != 8:
+        return None
+    match = lookup.get(msg.data[0])
+    if not match or msg.arbitration_id != match[1]:
+        return None
+    return match[0], bus._decode_motor_state(msg.data)
+
+
+def build_decoder(args: RobstrideTestConfig, rows):
+    motors = {
+        name: Motor(tx, model, MotorNormMode.DEGREES, motor_type_str=model, recv_id=rx)
+        for name, tx, rx, model in rows
+    }
+    lookup = {rx: (name, rx if args.host_id is None else args.host_id) for name, _, rx, _ in rows}
+    # Construct the LeRobot decoder only. Never connect or poll the motor driver.
+    driver = RobstrideMotorsBus(args.port or "virtual", motors, use_can_fd=args.use_can_fd)
+    return driver, lookup
 
 
 class RobstrideTest(Teleoperator):

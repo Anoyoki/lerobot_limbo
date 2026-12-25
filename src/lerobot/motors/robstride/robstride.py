@@ -209,8 +209,11 @@ class RobstrideMotorsBus(MotorsBusBase):
                 self._handshake()
 
             logger.debug(f"{self.__class__.__name__} connected via {self.can_interface}.")
-        except Exception as e:
-            self._is_connected = False
+        except BaseException as e:
+            if self.is_connected:
+                self.disconnect(disable_torque=True)
+            if not isinstance(e, Exception):
+                raise
             raise ConnectionError(f"Failed to connect to CAN bus: {e}") from e
 
     def _query_status_via_clear_fault(
